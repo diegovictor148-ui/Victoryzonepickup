@@ -14,17 +14,38 @@ The app intentionally does NOT reserve when the player clicks the payment button
 It reserves only after the server verifies a Square payment with status `COMPLETED`
 and exactly `$10.00 USD`.
 
-## Fast deployment
-1. Deploy this folder to a Node.js host such as Render or Railway.
-2. Add environment variables:
+## How it is built
+- `index.html` — the signup page, served as a static file.
+- `netlify/functions/` — the API, running as Netlify Functions:
+  - `GET /api/game` — spots remaining and the confirmed roster
+  - `POST /api/pending` — starts a signup session before payment
+  - `POST /api/verify` — checks the Square payment and reserves the spot
+  - `POST /api/admin/reset` — clears the game for the next week
+- `db/schema.ts` — the database schema (Drizzle ORM).
+- `netlify/database/migrations/` — SQL migrations, applied automatically by Netlify on deploy.
+
+## Database
+Players are stored in Netlify Database, a managed Postgres database attached to this site.
+It is provisioned automatically and needs no connection string or credentials in the code.
+Deploy previews get their own isolated copy of the data, so testing never touches the real roster.
+
+To change the schema, edit `db/schema.ts` and generate a migration:
+
+```bash
+npm run db:generate -- --name describe_your_change
+```
+
+Never edit a migration that has already been deployed — add a new one instead.
+
+## Deployment
+1. Deploy to Netlify.
+2. Add environment variables in the Netlify site settings:
    - `SQUARE_ACCESS_TOKEN` = your production Square access token
    - `ADMIN_KEY` = any long secret you choose
-   - Optional: `DB_PATH` = path to persistent SQLite storage
    - Optional: `SQUARE_VERSION` = Square API version (default is 2026-07-15)
-3. Make sure the database file is stored on persistent storage/volume on your host.
-4. Set your existing Square Payment Link to redirect after successful checkout to:
+3. Set your existing Square Payment Link to redirect after successful checkout to:
    `https://YOUR-APP-DOMAIN.com/`
-5. Test with one real $10 payment. The return URL must include the Square order/payment identifier
+4. Test with one real $10 payment. The return URL must include the Square order/payment identifier
    so `/api/verify` can independently retrieve the Square payment and confirm `COMPLETED`.
 
 ## Why the redirect matters
