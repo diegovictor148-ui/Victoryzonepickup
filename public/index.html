@@ -107,16 +107,49 @@ const els = {
   payLink: document.getElementById('payLink')
 };
 
+// sessionStorage throws in Safari private browsing, so fall back to memory.
+const store = (()=>{
+  let memory = null;
+  return {
+    get(k){ try{ return sessionStorage.getItem(k) ?? memory; }catch{ return memory; } },
+    set(k,v){ memory = v; try{ sessionStorage.setItem(k,v); }catch{} },
+    remove(k){ memory = null; try{ sessionStorage.removeItem(k); }catch{} }
+  };
+})();
+
 function esc(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function showMessage(text, ok=false){
   els.message.textContent=text; els.message.classList.remove('hidden','success');
   if(ok) els.message.classList.add('success');
 }
 
+// Every request goes through here so the player never sees a raw browser
+// exception (Safari reports a failed JSON parse as "The string did not match
+// the expected pattern", which means nothing to someone trying to pay).
+async function api(path, options){
+  let res;
+  try{
+    res = await fetch(path, options);
+  }catch{
+    throw new Error('Could not reach the server. Check your connection and try again.');
+  }
+
+  const body = await res.text();
+  let data = null;
+  if(body){ try{ data = JSON.parse(body); }catch{ data = null; } }
+
+  if(data === null){
+    throw new Error(res.ok
+      ? 'The server sent an unexpected response. Please try again.'
+      : `The server is not responding correctly (error ${res.status}). Please contact Victory Zone.`);
+  }
+  if(!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
+  return data;
+}
+
 async function refresh(){
   try{
-    const r = await fetch('/api/game');
-    const d = await r.json();
+    const d = await api('/api/game');
     const count = d.confirmedCount || 0;
     const left = Math.max(0, MAX-count);
     els.spotsText.textContent = `${left} of ${MAX} spots available`;
@@ -124,7 +157,7 @@ async function refresh(){
     els.gameState.textContent = count >= MIN ? '✅ Game On' : `${MIN-count} more needed`;
     els.startBtn.disabled = left === 0;
     els.startBtn.textContent = left === 0 ? 'Game Full' : 'Continue to Payment — $10';
-    els.roster.innerHTML = d.players.length
+    els.roster.innerHTML = (d.players && d.players.length)
       ? d.players.map((p,i)=>`<div class="player"><span>${i+1}. ${esc(p.name)}</span><span>PAID ✓</span></div>`).join('')
       : '<div class="player"><span>No confirmed players yet.</span></div>';
   }catch(e){
@@ -134,14 +167,13 @@ async function refresh(){
 
 els.startBtn.addEventListener('click', async ()=>{
   const name=els.name.value.trim(), phone=els.phone.value.trim();
-  if(!name || !phone){ showMessage('Please enter the player name and phone number.'); return; }
+  if(!name){ showMessage('Please enter the player name.'); return; }
+  if(phone.replace(/\D/g,'').length < 10){ showMessage('Please enter a valid phone number, for example 706-555-1234.'); return; }
   els.startBtn.disabled=true;
   try{
-    const r=await fetch('/api/pending',{method:'POST',headers:{'Content-Type':'application/json'},
+    const d=await api('/api/pending',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({name,phone})});
-    const d=await r.json();
-    if(!r.ok) throw new Error(d.error||'Unable to start signup.');
-    sessionStorage.setItem('vz_pending_id',d.pendingId);
+    store.set('vz_pending_id',d.pendingId);
     els.signupBox.classList.add('hidden');
     els.paymentBox.classList.remove('hidden');
     els.message.classList.add('hidden');
@@ -154,20 +186,23 @@ els.startBtn.addEventListener('click', async ()=>{
   const qs=new URLSearchParams(location.search);
   const orderId=qs.get('orderId') || qs.get('order_id');
   const paymentId=qs.get('transactionId') || qs.get('transaction_id') || qs.get('paymentId') || qs.get('payment_id');
-  const pendingId=sessionStorage.getItem('vz_pending_id');
+  const pendingId=store.get('vz_pending_id');
   if((orderId || paymentId) && pendingId){
     els.signupBox.classList.add('hidden'); els.paymentBox.classList.add('hidden');
     showMessage('Verifying your Square payment…');
     try{
-      const r=await fetch('/api/verify',{method:'POST',headers:{'Content-Type':'application/json'},
+      await api('/api/verify',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({pendingId,orderId,paymentId})});
-      const d=await r.json();
-      if(!r.ok) throw new Error(d.error||'Payment could not be verified.');
-      sessionStorage.removeItem('vz_pending_id');
-      history.replaceState({},'',location.pathname);
+      store.remove('vz_pending_id');
+      try{ history.replaceState({},'',location.pathname); }catch{}
       showMessage('Payment confirmed! Your spot is officially reserved. ⚽',true);
       refresh();
-    }catch(e){ showMessage(e.message); }
+    }catch(e){
+      // Verification failed — let the player see the payment step again rather
+      // than stranding them on an error with no way forward.
+      els.paymentBox.classList.remove('hidden');
+      showMessage(e.message);
+    }
   }
 })();
 refresh();
