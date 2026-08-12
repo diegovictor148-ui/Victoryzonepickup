@@ -1,0 +1,8 @@
+node_modules
+.netlify
+*.db
+*.db-shm
+*.db-wal
+.env
+.DS_Store
+deno.lock
